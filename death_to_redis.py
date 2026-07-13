@@ -1,72 +1,112 @@
 
-"""Works for one symbol only"""
+"""NB:One writer per procees"""
 from datetime import datetime
 from multiprocessing import Manager,Process
+from multiprocessing.managers import DictProxy, ListProxy
+from collections import defaultdict
 import random
 import time
 import sys
 import math
+import string
 
 class LiveData:
     def __init__(self):
         self.manager = Manager()
-        self.m_channels = self.manager.list()
-        
-        self.ticks = self.manager.list()
-        self.candles_1min = self.manager.list()
-        self.candles_5min = self.manager.list()
-        self.candles_15min = self.manager.list()
-        self.candles_30min = self.manager.list()
-        self.candles_1hr = self.manager.list()
-        self.candles_4hr = self.manager.list()
-        
-        self.relevant_queues = self.manager.dict()
+        self.m_channels = self.manager.dict()
+        self.market_data = self.manager.dict()
+     
         self.relevant_pos = self.manager.dict()
         
-        self.channel_events = self.manager.dict()
+    def subscribe(self, channel_name, subscriber):
+        if not self.m_channels.get(channel_name):
+            self.m_channels[channel_name] = self.manager.list()
+        sub_queue = self.manager.Queue()
+        self.m_channels[channel_name].append(
+        {subscriber:sub_queue})
+        return sub_queue
         
-    def subscribe(self, channel_name):
-        self.m_channels.append(channel_name)
-        self.relevant_queues[channel_name] = self.manager.Queue()
+    def publish(self, channel_name, key):
+        subscriber_list = self.m_channels[channel_name]
+        val = self._latest_val(channel_name, key)
+        for subscriber_deets in subscriber_list:
+            sub_queue = list(subscriber_deets.values())[0]
+            
+            if not sub_queue:
+                return
+            sub_queue.put((channel_name, key, val))
+            
+    def _latest_val(self, channel_name, key):
+        data_present = self.market_data[channel_name][key]
+        last_pos = self.relevant_pos.get(channel_name,{}).get(key,0)
+        relevant_slice = data_present[last_pos:]
+        self._pos_util(channel_name, key, len(data_present))
+        return relevant_slice[0]
         
-        self.channel_events[channel_name] = self.manager.Event()
-        return (self.relevant_queues[channel_name],
-        self.channel_events[channel_name])
+    def _pos_util(self, channel_name, key, pos):
+        if not self.relevant_pos.get(channel_name):
+            self.relevant_pos[channel_name] = self.manager.dict()
+        self.relevant_pos[channel_name][key] = pos
+                  
+    def market_data_update(self, data_type, key, value):
+        if not self.market_data.get(data_type):
+            self.market_data[data_type] = self.manager.dict()
+        if not self.market_data[data_type].get(key):
+            self.market_data[data_type][key] = self.manager.list()
+            
+        self.market_data[data_type][key].append(value)
         
-    def publish(self,channel_name):
-        mo = getattr(self,channel_name)
-        q = self.relevant_queues.get(channel_name)
-        last_pos = self.relevant_pos.get(channel_name,0)
-        if not q:
-            return
-        q.put(mo[last_pos:])
-        self.relevant_pos[channel_name] = len(mo)
+    def reset(self):
+         self.market_data.clear()
+         self.relevant_pos.clear()
         
 
 
+def unwrap(obj):
+    if isinstance(obj, DictProxy):
+        return {k: unwrap(v) for k, v in obj.items()}
+    elif isinstance(obj, ListProxy):
+        return [unwrap(v) for v in obj]
+    elif isinstance(obj, defaultdict):
+        return {k: unwrap(v) for k, v in obj.items()}
+    elif isinstance(obj, dict):
+        return {k: unwrap(v) for k, v in obj.items()}
+    elif isinstance(obj, list):
+        return [unwrap(v) for v in obj]
+    else:
+        return obj
+
+
+    
+        
+    
 def A(d):
-    print("nowA:",datetime.now())
     while True:
-        d.ticks.append(math.floor(random.random()*100))
-        d.publish("ticks")
+        key = random.choice(["btcusdt","piusdt"])
+        value = (math.floor(random.random()*100))
+        d.market_data_update("ticks",key,value)
+        d.publish("ticks", key)
         time.sleep(5)
 
 def B(d):
-    print("nowB:",datetime.now())
-    queue,_ = d.subscribe("ticks")
+    queue = d.subscribe("ticks","candle maker")
+    
     while True:
-        m = queue.get()
-        print("list:",m)
-        print(d.ticks)
+        c,k,m = queue.get()
+        print("list:",unwrap(d.market_data))
+        print("channel:",c,",key:",k,",latest val:",m)
+        
+        
         
     
     
 if __name__ == '__main__':
     ld = LiveData()
+    
     p1 = Process(target=A,args=(ld,))
     p2 = Process(target=B,args=(ld,))
     
-    p1.start()
-    p2.start()
+    #p1.start()
+    #p2.start()
     p1.join()
     p2.join()
